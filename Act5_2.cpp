@@ -1,3 +1,12 @@
+/*
+ * Reads a server access log and uses hash tables to count the attempts,
+ * the different IPs and the attempts per hour of every server. Prints a
+ * table of servers and the hourly attempts of the possible attack target
+ * and the possible botnet command center.
+ * Author(s): A01832672,A01648001,A01779117
+ * Date: 2026-11-26
+ */
+
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
@@ -5,186 +14,206 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 using namespace std;
 
+const int HOURS_PER_DAY = 24;
+const int SERVER_COLUMN_WIDTH = 34;
+const int ATTEMPTS_COLUMN_WIDTH = 12;
+const int WIDE_COLUMN_WIDTH = 16;
+const int TABLE_WIDTH = 78;
+const int HOUR_DIGITS = 2;
+const string LOG_FILE_NAME = "bitacora.txt";
+
 struct ServerInfo {
-    int attempts = 0;
-    unordered_map<string, int> ipAttempts;
-    int attemptsPerHour[24] = {0};
+	int attempts = 0;
+	unordered_map<string, int> ipAttempts;
+	int attemptsPerHour[HOURS_PER_DAY] = {0};
 };
-// agrega un intento al servidor
-// Parameters: servers guarda los servidores, serverName es el servidor ip es la IP de origen y hour es la hora del intento
-// return value: none
-// complexity: O(1) average
 
+// Registers one access attempt in the data of a server.
+// servers: hash table with the data of every server, by server name.
+// serverName: name of the server that received the attempt.
+// ip: source IP of the attempt, without the port.
+// hour: hour of the day (0 to 23) of the attempt.
+// Return value: none.
+// Complexity: O(1) average.
 void addAttempt(unordered_map<string, ServerInfo>& servers,
-                const string& serverName,
-                const string& ip,
-                int hour) {
-    servers[serverName].attempts++;
-    servers[serverName].ipAttempts[ip]++;
-    servers[serverName].attemptsPerHour[hour]++;
+		const string& serverName,
+		const string& ip,
+		int hour) {
+	ServerInfo& info = servers[serverName];
+	info.attempts++;
+	info.ipAttempts[ip]++;
+	info.attemptsPerHour[hour]++;
 }
 
-// lee la bitacora linea por linea y guarda los datos necesarios
-//parameters fileName es el archivo y servers guarda la informacion
-// return value: true si se pudo abrir el archivo false si no
-//complexity: O(N) average dond n es el numero de registros
+// Extracts the data of one log line and registers its attempt.
+// line: log line with month, day, time, IP with port and server.
+// servers: hash table where the attempt is stored.
+// Return value: none.
+// Complexity: O(1) average, the length of a line is bounded.
+void parseLine(const string& line,
+		unordered_map<string, ServerInfo>& servers) {
+	stringstream lineStream(line);
+	string month = "";
+	string day = "";
+	string time = "";
+	string ipWithPort = "";
+	string serverName = "";
+	lineStream >> month >> day >> time >> ipWithPort >> serverName;
+	if (time.size() >= HOUR_DIGITS && !serverName.empty()) {
+		string ip = ipWithPort.substr(0, ipWithPort.find(':'));
+		int hour = stoi(time.substr(0, HOUR_DIGITS));
+		addAttempt(servers, serverName, ip, hour);
+	}
+}
 
+// Reads the log file line by line and stores every attempt.
+// fileName: path of the log file.
+// servers: hash table where the data is stored.
+// Return value: true if the file was opened, false otherwise.
+// Complexity: O(N) average, N is the number of records.
 bool loadFile(const string& fileName,
-              unordered_map<string, ServerInfo>& servers) {
-    ifstream file(fileName);
-    if (!file.is_open()) {
-        return false;
-    }
-    string line = "";
-    while (getline(file, line)) {
-        if (line != "") {
-            stringstream ss(line);
-            string month = "";
-            int day = 0;
-            string time = "";
-            string ipWithPort = "";
-            string serverName = "";
-            ss >> month >> day >> time >> ipWithPort >> serverName;
-            size_t colonPosition = ipWithPort.find(':');
-            string ip = ipWithPort.substr(0, colonPosition);
-            int hour = stoi(time.substr(0, 2));
-            addAttempt(servers, serverName, ip, hour);
-        }
-    }
-
-    file.close();
-    return true;
+		unordered_map<string, ServerInfo>& servers) {
+	ifstream file(fileName);
+	bool isOpen = file.is_open();
+	string line = "";
+	while (isOpen && getline(file, line)) {
+		if (!line.empty()) {
+			parseLine(line, servers);
+		}
+	}
+	return isOpen;
 }
 
-// Ordena los servidores del que tiene mas intentos al que tiene menos
-// parameters - servers contiene la informacion de todos los servidores
-// return value vector con los nombres de los servidores ya ordenados
-// Complexity: O(S logS) donde s es el numero de servidores
-
+// Sorts the server names from most to fewest attempts, ties by name.
+// servers: hash table with the data of every server.
+// Return value: vector with the server names in order.
+// Complexity: O(S log S), S is the number of servers.
 vector<string> getOrderedServers(
-    const unordered_map<string, ServerInfo>& servers) {
-    vector<string> orderedServers;
-    for (const auto& server : servers) {
-        orderedServers.push_back(server.first);
-    }
-    sort(orderedServers.begin(), orderedServers.end(),
-         [&servers](const string& first, const string& second) {
-             if (servers.at(first).attempts != servers.at(second).attempts) {
-                 return servers.at(first).attempts > servers.at(second).attempts;
-             }
-             return first < second;
-         });
-    return orderedServers;
+		const unordered_map<string, ServerInfo>& servers) {
+	vector<string> orderedServers = {};
+	for (const auto& server : servers) {
+		orderedServers.push_back(server.first);
+	}
+	sort(orderedServers.begin(), orderedServers.end(),
+			[&servers](const string& first, const string& second) {
+				int firstAttempts = servers.at(first).attempts;
+				int secondAttempts = servers.at(second).attempts;
+				if (firstAttempts != secondAttempts) {
+					return firstAttempts > secondAttempts;
+				}
+				return first < second;
+			});
+	return orderedServers;
 }
 
-// imprme la tabla con intentos, IP diferentes y promedio por servidor
-// parameters - servers contiene los datos y orderedServers indica el orden
-// return value none
-//complexuty: O(s) donde S es el numero de servidores
+// Prints the table with attempts, different IPs and average per IP.
+// servers: hash table with the data of every server.
+// orderedServers: server names in the order to print.
+// Return value: none.
+// Complexity: O(S), S is the number of servers.
 void printServerTable(const unordered_map<string, ServerInfo>& servers,
-                      const vector<string>& orderedServers) {
-    cout << left << setw(34) << "Server"
-         << right << setw(12) << "Attempts"
-         << setw(16) << "Different IPs"
-         << setw(16) << "Average/IP" << '\n';
-    cout << string(78, '-') << '\n';
-    for (const string& serverName : orderedServers) {
-        const ServerInfo& info = servers.at(serverName);
-        int differentIPs = static_cast<int>(info.ipAttempts.size());
-        double average = 0.0;
-        if (differentIPs > 0) {
-            average = static_cast<double>(info.attempts) / differentIPs;
-        }
-        cout << left << setw(34) << serverName
-             << right << setw(12) << info.attempts
-             << setw(16) << differentIPs
-             << setw(16) << fixed << setprecision(1) << average << '\n';
-    }
+		const vector<string>& orderedServers) {
+	cout << left << setw(SERVER_COLUMN_WIDTH) << "Server"
+			<< right << setw(ATTEMPTS_COLUMN_WIDTH) << "Attempts"
+			<< setw(WIDE_COLUMN_WIDTH) << "Different IPs"
+			<< setw(WIDE_COLUMN_WIDTH) << "Average/IP" << '\n';
+	cout << string(TABLE_WIDTH, '-') << '\n';
+	for (const string& serverName : orderedServers) {
+		const ServerInfo& info = servers.at(serverName);
+		int differentIps = info.ipAttempts.size();
+		double average = 0.0;
+		if (differentIps > 0) {
+			average = static_cast<double>(info.attempts) / differentIps;
+		}
+		cout << left << setw(SERVER_COLUMN_WIDTH) << serverName
+				<< right << setw(ATTEMPTS_COLUMN_WIDTH) << info.attempts
+				<< setw(WIDE_COLUMN_WIDTH) << differentIps
+				<< setw(WIDE_COLUMN_WIDTH) << fixed << setprecision(1)
+				<< average << '\n';
+	}
 }
 
-// Busca el servidor que recibio mas intentos
-// parameters - servers contiene la informacion de todos los servidores
-// return value nombre del servidor con mas intentos
-// Complexity: O(s) donde S es el numero de servidores
+// Finds the server with the most attempts, ties broken by name.
+// servers: hash table with the data of every server.
+// Return value: name of the server with the most attempts.
+// Complexity: O(S), S is the number of servers.
 string findAttackTarget(const unordered_map<string, ServerInfo>& servers) {
-    string target = "";
-    int largestAttempts = -1;
-    for (const auto& server : servers) {
-        if (server.second.attempts > largestAttempts) {
-            largestAttempts = server.second.attempts;
-            target = server.first;
-        }
-    }
-    return target;
+	string target = "";
+	int largestAttempts = -1;
+	for (const auto& server : servers) {
+		int attempts = server.second.attempts;
+		if (attempts > largestAttempts ||
+				(attempts == largestAttempts && server.first < target)) {
+			largestAttempts = attempts;
+			target = server.first;
+		}
+	}
+	return target;
 }
 
-// Busca el servidor al que llegaron mas IP diferentes
-//Parameters  servers contiene la informacion de todos los servidores
-// Return value nombre del servidor con mas IP diferentes
-// Complexity: O(s) donde S es el numero de servidores
+// Finds the server reached by the most different IPs, ties by name.
+// servers: hash table with the data of every server.
+// Return value: name of the server with the most different IPs.
+// Complexity: O(S), S is the number of servers.
 string findCommandCenter(const unordered_map<string, ServerInfo>& servers) {
-    string commandCenter = "";
-    size_t largestIPCount = 0;
-    for (const auto& server : servers) {
-        if (server.second.ipAttempts.size() > largestIPCount) {
-            largestIPCount = server.second.ipAttempts.size();
-            commandCenter = server.first;
-        }
-    }
-    return commandCenter;
+	string commandCenter = "";
+	int largestIpCount = -1;
+	for (const auto& server : servers) {
+		int ipCount = server.second.ipAttempts.size();
+		if (ipCount > largestIpCount ||
+				(ipCount == largestIpCount && server.first < commandCenter)) {
+			largestIpCount = ipCount;
+			commandCenter = server.first;
+		}
+	}
+	return commandCenter;
 }
 
-// Imprime los intentos por hora de los servidores sospechosos
-// Parameters - servers contiene la informacion y suspiciousServers los servidores a revisar
-// Return value none
-// Complexity: O(k) donde K es el numero de servidores sospechosos
-void printHourlyAttempts(
-    const unordered_map<string, ServerInfo>& servers,
-    const unordered_set<string>& suspiciousServers) {
-    for (const string& serverName : suspiciousServers) {
-        cout << "\nAttempts per hour - " << serverName << '\n';
-
-        for (int hour = 0; hour < 24; hour++) {
-            cout << setw(2) << setfill('0') << hour << ":00  "
-                 << setfill(' ') << servers.at(serverName).attemptsPerHour[hour]
-                 << '\n';
-        }
-    }
+// Prints the attempts per hour of the servers to review.
+// servers: hash table with the data of every server.
+// suspiciousServers: names of the servers to print, without repeats.
+// Return value: none.
+// Complexity: O(K), K is the number of suspicious servers.
+void printHourlyAttempts(const unordered_map<string, ServerInfo>& servers,
+		const vector<string>& suspiciousServers) {
+	for (const string& serverName : suspiciousServers) {
+		const ServerInfo& info = servers.at(serverName);
+		cout << "\nAttempts per hour - " << serverName << '\n';
+		for (int hour = 0; hour < HOURS_PER_DAY; hour++) {
+			cout << setw(HOUR_DIGITS) << setfill('0') << hour << ":00  "
+					<< setfill(' ') << info.attemptsPerHour[hour] << '\n';
+		}
+	}
 }
 
-//ejecuta el programa y muestra los resultados
-// parameters - none
-// return value 0 si todo funciona bien y 1 si no se puede abrur el archivo
-// complexity: O(n+s log s)
+// Runs the program and shows the results.
+// Parameters: none.
+// Return value: 0 if everything works, 1 if the file cannot be opened.
+// Complexity: O(N + S log S), N records and S servers.
 int main() {
-    unordered_map<string, ServerInfo> servers;
+	unordered_map<string, ServerInfo> servers = {};
+	int exitCode = 0;
+	if (loadFile(LOG_FILE_NAME, servers)) {
+		vector<string> orderedServers = getOrderedServers(servers);
+		cout << "SERVER TABLE\n";
+		printServerTable(servers, orderedServers);
 
-    if (!loadFile("bitacora.txt", servers)) {
-        cout << "Could not open bitacora.txt\n";
-        return 1;
-    }
-
-    vector<string> orderedServers = getOrderedServers(servers);
-
-    cout << "SERVER TABLE\n";
-    printServerTable(servers, orderedServers);
-
-    string attackTarget = findAttackTarget(servers);
-    string commandCenter = findCommandCenter(servers);
-
-    unordered_set<string> suspiciousServers;
-    suspiciousServers.insert(attackTarget);
-    suspiciousServers.insert(commandCenter);
-
-    cout << "\nPossible main attack target: " << attackTarget << '\n';
-    cout << "Possible botnet command center: " << commandCenter << '\n';
-
-    printHourlyAttempts(servers, suspiciousServers);
-
-    return 0;
+		string attackTarget = findAttackTarget(servers);
+		string commandCenter = findCommandCenter(servers);
+		vector<string> suspiciousServers = {attackTarget};
+		if (commandCenter != attackTarget) {
+			suspiciousServers.push_back(commandCenter);
+		}
+		cout << "\nPossible main attack target: " << attackTarget << '\n';
+		cout << "Possible botnet command center: " << commandCenter << '\n';
+		printHourlyAttempts(servers, suspiciousServers);
+	} else {
+		cout << "Could not open " << LOG_FILE_NAME << '\n';
+		exitCode = 1;
+	}
+	return exitCode;
 }
